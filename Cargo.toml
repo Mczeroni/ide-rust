@@ -1,0 +1,16 @@
+[package]
+name = "ide-rust"
+version = "0.1.0"
+edition = "2021"
+description = "Minimalist native Rust IDE / Code Editor"
+
+[dependencies]
+eframe = "0.33"
+egui = "0.33"
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+rfd = "0.17"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
