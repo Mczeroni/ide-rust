@@ -1,0 +1,182 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish"
+        required: true
+        default: "v0.1.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.asset_os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset_os: linux-x86_64
+            bin_name: ide-rust
+            run_tests: true
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_os: windows-x86_64
+            bin_name: ide-rust.exe
+            run_tests: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset_os: macos-aarch64
+            bin_name: ide-rust
+            run_tests: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset_os: macos-x86_64
+            bin_name: ide-rust
+            run_tests: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Run tests
+        if: matrix.run_tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ASSET_OS: ${{ matrix.asset_os }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          ASSET="ide-rust-${TAG}-${ASSET_OS}.tar.gz"
+          mkdir -p out stage
+          cp "target/${TARGET}/release/${BIN_NAME}" stage/
+          cp README.md stage/
+          chmod +x "stage/${BIN_NAME}"
+          tar -czf "out/${ASSET}" -C stage .
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ASSET_OS: ${{ matrix.asset_os }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Asset = "ide-rust-${env:TAG}-${env:ASSET_OS}.zip"
+          New-Item -ItemType Directory -Force -Path out, stage | Out-Null
+          Copy-Item "target/${env:TARGET}/release/${env:BIN_NAME}" stage/
+          Copy-Item README.md stage/
+          Compress-Archive -Path "stage/*" -DestinationPath "out/$Asset" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.asset_os }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum ide-rust-* > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cat <<EOF > /tmp/release-notes.md
+          ## ide-rust ${TAG}
+
+          Trình soạn thảo mã nguồn / IDE native tối giản viết bằng Rust (\`eframe\` / \`egui\` / \`syntect\` / \`rfd\`).
+
+          ### Tệp tải về / Downloads
+          - **Windows (x86_64):** \`ide-rust-${TAG}-windows-x86_64.zip\`
+          - **Linux (x86_64):** \`ide-rust-${TAG}-linux-x86_64.tar.gz\`
+          - **macOS (Apple Silicon):** \`ide-rust-${TAG}-macos-aarch64.tar.gz\`
+          - **macOS (Intel):** \`ide-rust-${TAG}-macos-x86_64.tar.gz\`
+          - **Checksums:** \`SHA256SUMS.txt\`
+
+          ### Hướng dẫn chạy nhanh / Quick Start
+          - **Windows:** Giải nén và chạy \`ide-rust.exe\` (hoặc \`ide-rust.exe C:\path\to\project\`).
+          - **Linux:** \`tar -xzf ide-rust-${TAG}-linux-x86_64.tar.gz && ./ide-rust\` (cần OpenGL/X11 hoặc Wayland).
+          - **macOS:** \`tar -xzf ide-rust-${TAG}-macos-<arch>.tar.gz && ./ide-rust\`. Nếu Gatekeeper chặn ứng dụng chưa ký, chạy \`xattr -d com.apple.quarantine ./ide-rust\`.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+            gh release edit "$TAG" --title "ide-rust ${TAG}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" artifacts/* \
+              --title "ide-rust ${TAG}" \
+              --notes-file /tmp/release-notes.md
+          fi
