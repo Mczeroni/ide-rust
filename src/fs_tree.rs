@@ -474,10 +474,11 @@ mod tests {
     fn sorting_dirs_before_files_case_insensitive() {
         let tmp = TempDir::new("sort");
         fs::write(tmp.path().join("zebra.rs"), "").unwrap();
-        fs::write(tmp.path().join("Alpha.rs"), "").unwrap();
+        fs::write(tmp.path().join("Beta.rs"), "").unwrap();
         fs::write(tmp.path().join("alpha.rs"), "").unwrap();
         fs::create_dir(tmp.path().join("src")).unwrap();
         fs::create_dir(tmp.path().join("Docs")).unwrap();
+        fs::create_dir(tmp.path().join("assets")).unwrap();
 
         let mut tree = FileTree::default();
         tree.open_folder(tmp.path().to_path_buf()).unwrap();
@@ -490,10 +491,11 @@ mod tests {
         assert_eq!(
             entries,
             vec![
+                ("assets", true),
                 ("Docs", true),
                 ("src", true),
-                ("Alpha.rs", false),
                 ("alpha.rs", false),
+                ("Beta.rs", false),
                 ("zebra.rs", false),
             ]
         );
